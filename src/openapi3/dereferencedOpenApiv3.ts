@@ -1,24 +1,12 @@
 // oxlint-disable consistent-indexed-object-style
-import type { OpenAPIV3 } from "openapi-types";
+import type { OpenAPIV3, OpenAPIV3_1 } from "openapi-types";
 
-interface ArraySchemaObjectDereferenced extends BaseSchemaObjectDereferenced {
-  type: OpenAPIV3.ArraySchemaObjectType;
-  items: SchemaObjectDereferenced;
-}
-
-interface NonArraySchemaObjectDereferenced
-  extends BaseSchemaObjectDereferenced {
-  type?: OpenAPIV3.NonArraySchemaObjectType;
-}
-
-export type SchemaObjectDereferenced =
-  | ArraySchemaObjectDereferenced
-  | NonArraySchemaObjectDereferenced;
-
-type BaseSchemaObjectDereferenced = Omit<
+export type SchemaObjectDereferenced = Omit<
   OpenAPIV3.BaseSchemaObject,
   "additionalProperties" | "properties" | "allOf" | "oneOf" | "anyOf" | "not"
 > & {
+  type?: OpenAPIV3_1.SchemaObject["type"];
+  items?: SchemaObjectDereferenced;
   additionalProperties?: boolean | SchemaObjectDereferenced;
   properties?: {
     [name: string]: SchemaObjectDereferenced;

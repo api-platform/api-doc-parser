@@ -1,7 +1,7 @@
 import { camelize, classify, pluralize } from "inflection";
 import type { ParseOptions } from "jsonref";
 import { parse } from "jsonref";
-import type { OpenAPIV3 } from "openapi-types";
+import type { OpenAPIV3, OpenAPIV3_1 } from "openapi-types";
 import type { OperationType } from "../core/index.js";
 import { Field, Operation, Parameter, Resource } from "../core/index.js";
 import {
@@ -69,11 +69,42 @@ function mergeResources(resourceA: Resource, resourceB: Resource) {
   return resourceA;
 }
 
-function getArrayType(property: SchemaObjectDereferenced) {
-  if (property.type !== "array") {
-    return null;
+function unwrapNullableSchema(schema: SchemaObjectDereferenced) {
+  const alternatives = schema.anyOf ?? schema.oneOf;
+  if (!alternatives || schema.type) {
+    return schema;
   }
-  return getType(property.items.type || "string", property.items.format);
+
+  // Only unwrap a single value schema paired with null, preserving
+  // annotations such as readOnly and description on the property itself.
+  const branches = Object.values(alternatives);
+  if (
+    branches.length === 2 &&
+    branches.some((branch) => branch.type === "null")
+  ) {
+    const value = branches.find((branch) => branch.type !== "null");
+    if (value) {
+      return { ...value, ...schema, nullable: true };
+    }
+  }
+  return schema;
+}
+
+function normalizeSchema(schema: SchemaObjectDereferenced) {
+  const property = unwrapNullableSchema(schema);
+  const { type } = property;
+  if (!type || typeof type === "string") {
+    return { ...property, type };
+  }
+
+  // jsonref can expose arrays as objects with numeric keys.
+  const types = Object.values(type);
+  const values = types.filter((value) => value !== "null");
+  return {
+    ...property,
+    type: values.length === 1 ? values[0] : undefined,
+    nullable: property.nullable || types.includes("null"),
+  };
 }
 
 function buildResourceFromSchema(
@@ -88,13 +119,21 @@ function buildResourceFromSchema(
   const readableFields: Field[] = [];
   const writableFields: Field[] = [];
 
-  for (const [fieldName, property] of Object.entries(properties)) {
+  for (const [fieldName, fieldSchema] of Object.entries(properties)) {
+    const property = normalizeSchema(fieldSchema);
+    const items =
+      property.type === "array" && property.items
+        ? normalizeSchema(property.items)
+        : null;
     const field = new Field(fieldName, {
       id: null,
       range: null,
       type: getType(property.type || "string", property.format),
-      arrayType: getArrayType(property),
-      enum: buildEnumObject(property.enum),
+      arrayType: items ? getType(items.type || "string", items.format) : null,
+      enum: buildEnumObject(
+        property.enum &&
+          Object.values(property.enum).filter((value) => value !== null),
+      ),
       reference: null,
       embedded: null,
       nullable: property.nullable || false,
@@ -136,7 +175,7 @@ function buildOperationFromPathItem(
 }
 
 function dereferenceOpenAPIV3(
-  response: OpenAPIV3.Document,
+  response: OpenAPIV3.Document | OpenAPIV3_1.Document,
   options: ParseOptions,
 ): Promise<OpenAPIV3DocumentDereferenced> {
   return parse(response, options);
@@ -153,14 +192,14 @@ function dereferenceOpenAPIV3(
 */
 
 export default async function handleJson(
-  response: OpenAPIV3.Document,
+  response: OpenAPIV3.Document | OpenAPIV3_1.Document,
   entrypointUrl: string,
 ): Promise<Resource[]> {
   const document = await dereferenceOpenAPIV3(response, {
     scope: entrypointUrl,
   });
 
-  const paths = getResourcePaths(document.paths);
+  const paths = getResourcePaths(document.paths ?? {});
 
   const serverUrlOrRelative = document.servers?.[0]?.url || "/";
   const serverUrl = new URL(serverUrlOrRelative, entrypointUrl).href;
@@ -244,16 +283,16 @@ export default async function handleJson(
     ];
 
     if (listOperation?.parameters) {
-      resource.parameters = listOperation.parameters.map(
-        (parameter) =>
-          new Parameter(
-            parameter.name,
-            parameter.schema?.type ? getType(parameter.schema.type) : null,
-            parameter.required || false,
-            parameter.description || "",
-            parameter.deprecated,
-          ),
-      );
+      resource.parameters = listOperation.parameters.map((parameter) => {
+        const type = parameter.schema && normalizeSchema(parameter.schema).type;
+        return new Parameter(
+          parameter.name,
+          type ? getType(type) : null,
+          parameter.required || false,
+          parameter.description || "",
+          parameter.deprecated,
+        );
+      });
     }
 
     resources.push(resource);

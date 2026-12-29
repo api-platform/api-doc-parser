@@ -1,4 +1,4 @@
-import type { OpenAPIV3 } from "openapi-types";
+import type { OpenAPIV3, OpenAPIV3_1 } from "openapi-types";
 import { expect, test } from "vitest";
 import { parsedJsonReplacer } from "../core/utils/index.js";
 import handleJson from "./handleJson.js";
@@ -1330,5 +1330,77 @@ test(`Parse OpenApi v3 Documentation from Json`, async () => {
 
   expect(JSON.stringify(toBeParsed, parsedJsonReplacer)).toEqual(
     JSON.stringify(parsed, parsedJsonReplacer),
+  );
+});
+
+test("Parse nullable OpenAPI 3.1 fields after resolving references", async () => {
+  const document: OpenAPIV3_1.Document = {
+    openapi: "3.1.0",
+    info: { title: "Library", version: "1" },
+    paths: {
+      "/books/{id}": { get: { responses: {} } },
+      "/authors/{id}": { get: { responses: {} } },
+    },
+    components: {
+      schemas: {
+        Book: {
+          type: "object",
+          required: ["rating"],
+          properties: {
+            rating: { type: ["integer", "null"] },
+            publishedAt: { type: ["null", "string"], format: "date-time" },
+            tags: { type: ["array", "null"], items: { type: "string" } },
+            scores: { type: "array", items: { type: ["integer", "null"] } },
+            author: {
+              description: "Book author",
+              readOnly: true,
+              anyOf: [
+                { $ref: "#/components/schemas/Author" },
+                { type: "null" },
+              ],
+            },
+            status: {
+              oneOf: [
+                { type: "null" },
+                { type: "string", enum: ["draft", "published"] },
+              ],
+            },
+            letter: { type: ["string", "null"], enum: ["A", null] },
+            value: { anyOf: [{ type: "integer" }, { type: "boolean" }] },
+          },
+        },
+        Author: { type: "object" },
+      },
+    },
+  };
+
+  const [book, author] = await handleJson(document, "https://example.org");
+  expect(book?.fields).toMatchObject([
+    { name: "rating", type: "integer", nullable: true, required: true },
+    { name: "publishedAt", type: "dateTime", nullable: true },
+    { name: "tags", type: "array", arrayType: "string", nullable: true },
+    { name: "scores", type: "array", arrayType: "integer", nullable: false },
+    {
+      name: "author",
+      description: "Book author",
+      type: "object",
+      nullable: true,
+      embedded: author,
+      reference: null,
+    },
+    {
+      name: "status",
+      type: "string",
+      nullable: true,
+      enum: { Draft: "draft", Published: "published" },
+    },
+    { name: "letter", type: "string", nullable: true },
+    { name: "value", type: "string", nullable: false },
+  ]);
+  expect(book?.fields?.find((field) => field.name === "letter")?.enum).toEqual({
+    A: "A",
+  });
+  expect(book?.writableFields?.map((field) => field.name)).not.toContain(
+    "author",
   );
 });
